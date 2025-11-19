@@ -376,11 +376,19 @@
   transform: translateY(0);
 }
 
-/* Logout Button */
-.logout-button {
+/* Header Buttons */
+.header-buttons {
   position: absolute;
   top: 20px;
   right: 30px;
+  display: flex;
+  gap: 15px;
+  z-index: 10;
+}
+
+.logout-button,
+.test-telegram-button,
+.get-chatid-button {
   background: rgba(255, 255, 255, 0.2);
   color: white;
   border: 2px solid rgba(255, 255, 255, 0.5);
@@ -391,13 +399,32 @@
   cursor: pointer;
   transition: all 0.3s ease;
   backdrop-filter: blur(10px);
-  z-index: 10;
 }
 
-.logout-button:hover {
+.test-telegram-button {
+  background: rgba(16, 185, 129, 0.3);
+  border-color: rgba(16, 185, 129, 0.7);
+}
+
+.get-chatid-button {
+  background: rgba(59, 130, 246, 0.3);
+  border-color: rgba(59, 130, 246, 0.7);
+}
+
+.logout-button:hover,
+.test-telegram-button:hover,
+.get-chatid-button:hover {
   background: rgba(255, 255, 255, 0.3);
   transform: translateY(-2px);
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+}
+
+.test-telegram-button:hover {
+  background: rgba(16, 185, 129, 0.5);
+}
+
+.get-chatid-button:hover {
+  background: rgba(59, 130, 246, 0.5);
 }
 
 /* Toast Notifications (Android-style) */
@@ -581,9 +608,16 @@
     font-size: 2rem;
   }
 
-  .logout-button {
+  .header-buttons {
     top: 10px;
     right: 15px;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .logout-button,
+  .test-telegram-button,
+  .get-chatid-button {
     padding: 8px 18px;
     font-size: 0.85rem;
   }

@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useRef } from "react";
 import { initializeApp } from "firebase/app";
-import { getDatabase, ref, onValue } from "firebase/database";
+import { getDatabase, ref, onValue, set } from "firebase/database";
 import { Line } from "react-chartjs-2";
 import {
   Chart as ChartJS,
@@ -40,6 +40,10 @@ const firebaseConfig = {
 const app = initializeApp(firebaseConfig, "warehouse");
 const db = getDatabase(app);
 
+// Telegram Bot Configuration
+const TELEGRAM_BOT_TOKEN = "8269193436:AAF8YRTib4jHyARWWFusSvAHN9N9rgoOcOw";
+const TELEGRAM_CHAT_ID = "624339934";
+
 function isNumeric(v) {
   return !isNaN(parseFloat(v)) && isFinite(v);
 }
@@ -62,6 +66,10 @@ export default function WareHouse() {
   const [toasts, setToasts] = useState([]);
   const particlesCanvasRef = useRef(null);
   const animationRef = useRef(null);
+  const previousDispenserRef = useRef(null);
+  const telegramSentRef = useRef(false);
+  const lastUpdateIdRef = useRef(0);
+  const latestDataRef = useRef({});
 
   const showToast = (message, type = "warning") => {
     const id = Date.now();
@@ -69,6 +77,224 @@ export default function WareHouse() {
     setTimeout(() => {
       setToasts((prev) => prev.filter((toast) => toast.id !== id));
     }, 4000);
+  };
+
+  const getChatId = async () => {
+    try {
+      const url = `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getUpdates`;
+      const response = await fetch(url);
+      const result = await response.json();
+      
+      console.log("=== GET CHAT ID ===");
+      console.log("Full response:", JSON.stringify(result, null, 2));
+      
+      if (result.ok && result.result.length > 0) {
+        const chatId = result.result[result.result.length - 1].message?.chat?.id;
+        console.log("Found Chat ID:", chatId);
+        showToast(`✅ Chat ID found: ${chatId}`, "success");
+        
+        // Copy to clipboard
+        if (navigator.clipboard) {
+          await navigator.clipboard.writeText(String(chatId));
+          showToast("📋 Chat ID copied to clipboard!", "info");
+        }
+      } else {
+        console.log("No messages found. Send /start to the bot first!");
+        showToast("⚠️ No messages found. Send /start to @Warehousedarshanbot first!", "warning");
+      }
+    } catch (error) {
+      console.error("Error getting chat ID:", error);
+      showToast("❌ Failed to get chat ID", "error");
+    }
+  };
+
+  const sendTelegramReply = async (chatId, message) => {
+    try {
+      const url = `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`;
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chat_id: parseInt(chatId),
+          text: message,
+        }),
+      });
+      const result = await response.json();
+      console.log("Reply sent:", result);
+      return result.ok;
+    } catch (error) {
+      console.error("Error sending reply:", error);
+      return false;
+    }
+  };
+
+  const checkTelegramMessages = async () => {
+    try {
+      const url = `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getUpdates?offset=${lastUpdateIdRef.current + 1}`;
+      const response = await fetch(url);
+      const result = await response.json();
+      
+      console.log("📨 Checking Telegram messages...", result.result?.length || 0, "new messages");
+      
+      if (result.ok && result.result.length > 0) {
+        const updates = result.result;
+        
+        for (const update of updates) {
+          // Update the last processed update ID
+          if (update.update_id > lastUpdateIdRef.current) {
+            lastUpdateIdRef.current = update.update_id;
+          }
+          
+          const message = update.message;
+          if (!message || !message.text) continue;
+          
+          const chatId = message.chat.id;
+          const text = message.text.trim();
+          
+          console.log(`📩 Received message: "${text}" from chat ${chatId}`);
+          console.log("📊 Current latest data:", latestDataRef.current);
+          
+          // Field name mapping (case-insensitive)
+          const fieldMap = {
+            "dispensor": "Dispenser",
+            "dispenser": "Dispenser",
+            "door": "Door",
+            "fan": "Fan",
+            "gas": "Gas",
+            "humidity": "Humidity",
+            "pin": "Pin",
+            "temperature": "Temperature",
+            "weight1": "Weight1",
+            "weight2": "Weight2",
+            "alert": "Alert",
+          };
+          
+          // Helper function for icons
+          const getIcon = (field) => {
+            const icons = {
+              Dispenser: "💧",
+              Door: "🚪",
+              Fan: "🌀",
+              Gas: "🔥",
+              Humidity: "💨",
+              Pin: "🔐",
+              Temperature: "🌡️",
+              Weight1: "⚖️",
+              Weight2: "⚖️",
+              Alert: "📊",
+            };
+            return icons[field] || "📊";
+          };
+          
+          // Helper function for formatting values
+          const formatVal = (field, value) => {
+            if (field === "Temperature") return `${value}°C`;
+            if (field === "Humidity") return `${value}%`;
+            if (field === "Weight1" || field === "Weight2") return `${value} kg`;
+            if (field === "Door") return value === "0" ? "Closed" : "Open";
+            if (field === "Fan" || field === "Dispenser") return value === "0" ? "OFF" : "ON";
+            return value;
+          };
+          
+          const fieldKey = fieldMap[text.toLowerCase()];
+          
+          console.log(`🔍 Searching for field: "${text}" -> ${fieldKey}`);
+          
+          const currentData = latestDataRef.current;
+          
+          if (fieldKey && currentData[fieldKey] !== undefined) {
+            const value = currentData[fieldKey];
+            const icon = getIcon(fieldKey);
+            const formattedValue = formatVal(fieldKey, value);
+            const replyMessage = `${icon} ${fieldKey}: ${formattedValue}`;
+            console.log(`✅ Sending reply: ${replyMessage}`);
+            await sendTelegramReply(chatId, replyMessage);
+          } else if (text.toLowerCase() === "all" || text === "/start") {
+            // Send all data
+            const allDataMessage = `🏭 WareHouse Data
+
+💧 Dispenser: ${formatVal("Dispenser", currentData.Dispenser || "N/A")}
+🚪 Door: ${formatVal("Door", currentData.Door || "N/A")}
+🌀 Fan: ${formatVal("Fan", currentData.Fan || "N/A")}
+🔥 Gas: ${currentData.Gas || "N/A"}
+💨 Humidity: ${formatVal("Humidity", currentData.Humidity || "N/A")}
+🔐 Pin: ${currentData.Pin || "N/A"}
+🌡️ Temperature: ${formatVal("Temperature", currentData.Temperature || "N/A")}
+⚖️ Weight1: ${formatVal("Weight1", currentData.Weight1 || "N/A")}
+⚖️ Weight2: ${formatVal("Weight2", currentData.Weight2 || "N/A")}
+
+⏰ ${new Date().toLocaleString()}
+
+Type field name (e.g., "Dispensor", "Gas", "Fan") to get specific value.`;
+            console.log("✅ Sending all data");
+            await sendTelegramReply(chatId, allDataMessage);
+          } else {
+            console.log(`❌ Unknown command or field not found: "${text}"`);
+            await sendTelegramReply(chatId, `❓ Unknown field "${text}". Try: Dispensor, Gas, Fan, Temperature, Humidity, Door, Pin, Weight1, Weight2, or type "all" for all data.`);
+          }
+        }
+      }
+    } catch (error) {
+      console.error("Error checking messages:", error);
+    }
+  };
+
+  const sendTelegramMessage = async (data) => {
+    try {
+      console.log("=== TELEGRAM SEND START ===");
+      console.log("Bot Token:", TELEGRAM_BOT_TOKEN);
+      console.log("Chat ID:", TELEGRAM_CHAT_ID);
+      console.log("Data to send:", data);
+      
+      const message = `🏭 WareHouse Data Alert
+
+💧 Dispenser: ${data.Dispenser || "N/A"}
+🚪 Door: ${data.Door || "N/A"}
+🌀 Fan: ${data.Fan || "N/A"}
+🔥 Gas: ${data.Gas || "N/A"}
+💨 Humidity: ${data.Humidity || "N/A"}%
+🔐 Pin: ${data.Pin || "N/A"}
+🌡️ Temperature: ${data.Temperature || "N/A"}°C
+⚖️ Weight1: ${data.Weight1 || "N/A"} kg
+⚖️ Weight2: ${data.Weight2 || "N/A"} kg
+
+⏰ Time: ${new Date().toLocaleString()}`;
+
+      const url = `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`;
+      
+      const payload = {
+        chat_id: parseInt(TELEGRAM_CHAT_ID),
+        text: message,
+      };
+      
+      console.log("API URL:", url);
+      console.log("Payload:", JSON.stringify(payload, null, 2));
+      
+      const response = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(payload),
+      });
+      
+      console.log("Response status:", response.status);
+      console.log("Response statusText:", response.statusText);
+      
+      const result = await response.json();
+      console.log("Telegram API response:", JSON.stringify(result, null, 2));
+      console.log("=== TELEGRAM SEND END ===");
+      
+      if (result.ok) {
+        showToast("📤 Data sent to Telegram successfully!", "success");
+      } else {
+        console.error("❌ Telegram API error:", result);
+        showToast(`❌ ${result.description || "Failed to send message"}`, "error");
+      }
+    } catch (error) {
+      console.error("❌ Exception:", error);
+      showToast(`❌ Error: ${error.message}`, "error");
+    }
   };
 
   const handleLogin = (e) => {
@@ -88,12 +314,29 @@ export default function WareHouse() {
     setError("");
   };
 
+  // Poll for Telegram messages every 3 seconds
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    
+    console.log("🚀 Starting Telegram message polling...");
+    
+    const intervalId = setInterval(() => {
+      checkTelegramMessages();
+    }, 3000);
+
+    return () => {
+      console.log("🛑 Stopping Telegram message polling");
+      clearInterval(intervalId);
+    };
+  }, [isAuthenticated]);
+
   useEffect(() => {
     const dbRef = ref(db, path);
     const unsub = onValue(dbRef, (snapshot) => {
       const val = snapshot.val();
       if (!val) {
         setLatest({});
+        latestDataRef.current = {};
         setSeries({});
         return;
       }
@@ -120,7 +363,55 @@ export default function WareHouse() {
           // latest values are from the last key
           const lastRec = val[keys[keys.length - 1]] || {};
           
+          // Check for Dispenser value change and send to Telegram
+          const currentDispenser = String(lastRec.Dispenser);
+          const previousDispenser = previousDispenserRef.current;
+          
+          console.log("Dispenser check - Current:", currentDispenser, "Previous:", previousDispenser);
+          
+          // Handle Alert updates for aggregated records
+          const alertRef = ref(db, "/WareHouse/Alert");
+          const currentAlert = lastRec.Alert ? String(lastRec.Alert) : null;
+          
+          if (currentDispenser !== previousDispenser) {
+            console.log(`🔄 (Aggregated) Dispenser changed: ${previousDispenser} → ${currentDispenser}`);
+            
+            if (currentDispenser === "1" || currentDispenser === "2") {
+              console.log("✅ (Aggregated) Setting Alert=1 and sending Telegram");
+              if (!telegramSentRef.current) {
+                sendTelegramMessage(lastRec);
+                telegramSentRef.current = true;
+              }
+              set(alertRef, 1).then(() => {
+                showToast("🔔 Alert set to 1", "info");
+              }).catch(err => {
+                console.error("❌ Failed to set Alert=1 (aggregated):", err);
+              });
+            } else if (currentDispenser === "0") {
+              console.log("✅ (Aggregated) Setting Alert=0 (Dispenser is 0)");
+              telegramSentRef.current = false;
+              set(alertRef, 0).then(() => {
+                showToast("🔕 Alert set to 0", "info");
+              }).catch(err => {
+                console.error("❌ Failed to set Alert=0 (aggregated):", err);
+              });
+            }
+            
+            previousDispenserRef.current = currentDispenser;
+          } else if (currentDispenser === "0" && currentAlert !== "0") {
+            // Force sync when Dispenser is 0 but Alert is not 0
+            console.log("🔧 (Aggregated) Force syncing Alert=0 (Dispenser is 0, Alert is", currentAlert, ")");
+            set(alertRef, 0).then(() => {
+              console.log("✅ Alert force-synced to 0");
+            }).catch(err => {
+              console.error("❌ Failed to force-sync Alert:", err);
+            });
+          }
+          
           // Check for alerts and show toast notifications
+          if (lastRec.Gas === "1" || lastRec.Gas === 1) {
+            showToast("🔥 GAS LEAK DETECTED! Immediate attention required!", "error");
+          }
           if (lastRec.Door === "2" || lastRec.Door === 2) {
             showToast("⚠️ Pressed Wrong Pattern!", "error");
           }
@@ -132,6 +423,7 @@ export default function WareHouse() {
           }
           
           setLatest(lastRec);
+          latestDataRef.current = lastRec;
 
           const seriesOut = {};
           Object.entries(fields).forEach(([f, arr]) => {
@@ -144,7 +436,60 @@ export default function WareHouse() {
 
       // Otherwise treat val as a single record (flat object of fields)
       if (typeof val === "object") {
+        // Check for Dispenser value change and send to Telegram
+        const currentDispenser = String(val.Dispenser);
+        const previousDispenser = previousDispenserRef.current;
+        
+        console.log("=== DISPENSER CHECK ===");
+        console.log("Current Dispenser:", currentDispenser, "Type:", typeof currentDispenser);
+        console.log("Previous Dispenser:", previousDispenser, "Type:", typeof previousDispenser);
+        console.log("Are they different?", currentDispenser !== previousDispenser);
+        
+        // Sync Alert with Dispenser value
+        const alertRef = ref(db, "/WareHouse/Alert");
+        const currentAlert = val.Alert ? String(val.Alert) : null;
+        
+        if (currentDispenser !== previousDispenser) {
+          console.log(`🔄 Dispenser changed: ${previousDispenser} → ${currentDispenser}`);
+          
+          if (currentDispenser === "1" || currentDispenser === "2") {
+            console.log("✅ Setting Alert=1 and sending Telegram");
+            if (!telegramSentRef.current) {
+              sendTelegramMessage(val);
+              telegramSentRef.current = true;
+            }
+            set(alertRef, 1).then(() => {
+              console.log("✅ Alert set to 1");
+              showToast("🔔 Alert set to 1", "info");
+            }).catch((error) => {
+              console.error("❌ Failed to set Alert=1:", error);
+            });
+          } else if (currentDispenser === "0") {
+            console.log("✅ Setting Alert=0 (Dispenser is 0)");
+            telegramSentRef.current = false;
+            set(alertRef, 0).then(() => {
+              console.log("✅ Alert set to 0");
+              showToast("🔕 Alert set to 0", "info");
+            }).catch((error) => {
+              console.error("❌ Failed to set Alert=0:", error);
+            });
+          }
+          
+          previousDispenserRef.current = currentDispenser;
+        } else if (currentDispenser === "0" && currentAlert !== "0") {
+          // Force sync when Dispenser is 0 but Alert is not 0
+          console.log("🔧 Force syncing Alert=0 (Dispenser is 0, Alert is", currentAlert, ")");
+          set(alertRef, 0).then(() => {
+            console.log("✅ Alert force-synced to 0");
+          }).catch((error) => {
+            console.error("❌ Failed to force-sync Alert:", error);
+          });
+        }
+        
         // Check for alerts and show toast notifications
+        if (val.Gas === "1" || val.Gas === 1) {
+          showToast("🔥 GAS LEAK DETECTED! Immediate attention required!", "error");
+        }
         if (val.Door === "2" || val.Door === 2) {
           showToast("⚠️ Pressed Wrong Pattern!", "error");
         }
@@ -156,12 +501,15 @@ export default function WareHouse() {
         }
         
         setLatest(val);
+        latestDataRef.current = val;
         setSeries({});
         return;
       }
 
       // fallback single value
-      setLatest({ value: val });
+      const fallbackData = { value: val };
+      setLatest(fallbackData);
+      latestDataRef.current = fallbackData;
       setSeries({});
     });
 
@@ -350,7 +698,15 @@ export default function WareHouse() {
         <div className="header-content">
           <h1 className="warehouse-title">🏭 WareHouse Monitoring System</h1>
           <p className="warehouse-subtitle">Real-time environmental and security monitoring</p>
-          <button onClick={handleLogout} className="logout-button">Logout</button>
+          <div className="header-buttons">
+            <button onClick={getChatId} className="get-chatid-button">
+              🔍 Get Chat ID
+            </button>
+            <button onClick={() => sendTelegramMessage(latest)} className="test-telegram-button">
+              📤 Test Telegram
+            </button>
+            <button onClick={handleLogout} className="logout-button">Logout</button>
+          </div>
         </div>
       </div>
 
